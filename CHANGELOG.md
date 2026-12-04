@@ -126,7 +126,7 @@ the only record of those releases. It is closed — nothing new is added to it.
 
 #### Added
 - **`Orca:` / `Master:` line** — live run state for the
-  [`/orca` and `/master`](https://github.com/orassayag/agentic-project-workflow) parallel/sequential
+  [`/orca` and `/master`](https://github.com/orassayag/agentic-sdlc-factory) parallel/sequential
   execution workflows, read directly off the on-disk files those tools already treat as their own
   source of run state (`.claude/status.md`, `docs/status/stage-plan.md`) rather than the session
   transcript. This is the one signal this script has of wave agents at all — they run as separate

@@ -5,7 +5,7 @@
 
 ❯ run /orca again to confirm the fix works
 ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Model: Fable 5 | Repo: agentic-project-workflow | Branch: main | Lines Changes: +38 -3 | Claude Version: v2.1.197
+  Model: Fable 5 | Repo: agentic-sdlc-factory | Branch: main | Lines Changes: +38 -3 | Claude Version: v2.1.197
   Sessions: 5h: 62% [############--------] (Reset: 10m [20:40]) | 7d: 6% [#-------------------] (Reset: 6d18h30m [18/07/2026 15:00])
   Context: 5% [#-------------------] (53k/1000k) | Cost: $2.56
   Lines of code in project: ~65.1k | Total Session Time: 5m25s | Total thinking time: 4m12s
