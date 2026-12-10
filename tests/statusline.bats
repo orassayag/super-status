@@ -723,6 +723,44 @@ EOF
     [[ "$plain" == *"Ctx "*" 40%"* ]]
 }
 
+# --- context budget smaller than the reported window ------------------------
+
+@test "infer_context_budget recovers a 400k budget from real Opus 5.5 readings" {
+    [ "$(infer_context_budget 360000 90)" = "400000" ]
+    [ "$(infer_context_budget 136296 34)" = "400000" ]
+    [ "$(infer_context_budget 52910 13)" = "400000" ]
+    [ "$(infer_context_budget 80000 40)" = "200000" ]
+}
+
+@test "infer_context_budget stays silent when the percentage is too coarse" {
+    [ -z "$(infer_context_budget 12000 3)" ]
+    [ -z "$(infer_context_budget 0 50)" ]
+    [ -z "$(infer_context_budget 1000 "")" ]
+}
+
+@test "Ctx used/max uses Claude Code's budget, not the larger reported window" {
+    payload='{"model":{"display_name":"Opus"},"context_window":{"used_percentage":90,"remaining_percentage":10,"context_window_size":1000000,"current_usage":{"input_tokens":2,"cache_read_input_tokens":360000}}}'
+    run_statusline "$payload"
+    plain=$(strip_ansi "$output")
+    [[ "$plain" == *"Ctx "*" 90%"* ]]
+    [[ "$plain" == *"360k/400k"* ]]
+}
+
+@test "Ctx remaining is measured against Claude Code's budget" {
+    echo '{"context_value":"remaining"}' > "$HOME/.claude/super-status/config.json"
+    payload='{"model":{"display_name":"Opus"},"context_window":{"used_percentage":90,"remaining_percentage":10,"context_window_size":1000000,"current_usage":{"input_tokens":360000}}}'
+    run_statusline "$payload"
+    plain=$(strip_ansi "$output")
+    [[ "$plain" == *"40k "* ]]
+}
+
+@test "a low-percentage reading reuses the last inferred budget" {
+    run_statusline '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":90,"context_window_size":1000000,"current_usage":{"input_tokens":360000}}}'
+    run_statusline '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":3,"context_window_size":1000000,"current_usage":{"input_tokens":12000}}}'
+    plain=$(strip_ansi "$output")
+    [[ "$plain" == *"12k/400k"* ]]
+}
+
 # --- e2e: external usage snapshot (R3) --------------------------------------
 
 @test "external usage snapshot fills the 5h/Nd bars when stdin omits them" {

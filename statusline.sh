@@ -433,6 +433,28 @@ seat_tier_label() {
     printf '%s' "${_out# }"
 }
 
+# $1 tokens in context, $2 Claude Code's used_percentage (an integer, rounded).
+# Claude Code can measure used_percentage against a budget smaller than the
+# context_window_size it reports (Opus 5.5: ~400k of a 1M window), so the
+# budget is recovered from the two figures. The rounded percentage only bounds
+# it to tokens*100/(pct±0.5); the coarsest round number inside those bounds is
+# the answer. Below 5% the bounds are too wide to trust, so nothing is printed.
+infer_context_budget() {
+    local _tokens="$1" _pct="$2" _lo _hi _step _candidate
+    is_num "$_tokens" && is_num "$_pct" || return 0
+    _tokens=${_tokens%.*}; _pct=${_pct%.*}
+    [ "$_tokens" -gt 0 ] && [ "$_pct" -ge 5 ] && [ "$_pct" -lt 100 ] || return 0
+    _lo=$(( _tokens * 200 / (2 * _pct + 1) ))
+    _hi=$(( _tokens * 200 / (2 * _pct - 1) ))
+    for _step in 100000 50000 25000 10000 5000 1000; do
+        _candidate=$(( (_lo + _step - 1) / _step * _step ))
+        if [ "$_candidate" -le "$_hi" ]; then
+            printf '%s' "$_candidate"
+            return 0
+        fi
+    done
+}
+
 # $1 pct, $2 warning threshold, $3 critical threshold
 usage_color() {
     local u="$1" warn="$2" crit="$3"
@@ -2034,6 +2056,19 @@ if [ "$cfg_auto_compact_window" -gt 0 ]; then
     sv_remaining_pct=""
 elif ! is_num "$pct"; then
     pct=$(( window_size > 0 ? token_total * 100 / window_size : 0 ))
+else
+    _ctx_budget_file="$CACHE_ROOT/context-budget-${window_size%.*}"
+    _ctx_budget=$(infer_context_budget "$token_total" "$pct")
+    if [ -n "$_ctx_budget" ]; then
+        if [ "$(cat "$_ctx_budget_file" 2>/dev/null)" != "$_ctx_budget" ]; then
+            mkdir -p "$CACHE_ROOT" && printf '%s' "$_ctx_budget" > "$_ctx_budget_file"
+        fi
+    elif [ "$token_total" -gt 0 ] && [ -f "$_ctx_budget_file" ]; then
+        _ctx_budget=$(cat "$_ctx_budget_file")
+    fi
+    if is_num "$_ctx_budget" && [ "$_ctx_budget" -lt "${window_size%.*}" ]; then
+        window_size="$_ctx_budget"
+    fi
 fi
 pct=${pct%.*}
 is_num "$pct" || pct=0
