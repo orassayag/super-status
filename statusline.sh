@@ -131,6 +131,9 @@ cfg_added_dirs_layout="inline"
 # 1-hour cache write); this is only the fallback for transcripts that record
 # neither, and never overrides one that does.
 cfg_prompt_cache_ttl_seconds=300
+# "absolute" (`⏱ until 22:53`) or "relative" (`⏱ 4m`). The countdown freezes
+# between turns unless the statusline refreshes on its own, hence the default.
+cfg_prompt_cache_format="absolute"
 # Opt-in producer side of external_usage_path: the authoritative rate-limit
 # windows that arrive free on stdin, written out for another tool to read.
 cfg_external_usage_write_path=""
@@ -183,9 +186,13 @@ cfg_show_session_name=0
 cfg_show_usage_pace=0
 cfg_show_compactions=0
 cfg_show_speed=0
+cfg_show_last_turn=0
 
 cfg_push_warning=3
 cfg_push_critical=10
+# Space-separated branch names shown as 🚨name🚨 in red, e.g. a reminder not
+# to commit on main. Git refs cannot contain spaces, so the join is lossless.
+cfg_protected_branches=""
 
 cfg_ctx_warn=70
 cfg_ctx_crit=90
@@ -207,7 +214,7 @@ cfg_color_bar_empty=""
 # Layout presets: lines separated by "|", segments within a line by ",".
 # A custom "lines" array in config.json overrides either preset, which is how
 # element reordering and merging elements onto shared lines is expressed.
-LAYOUT_EXPANDED="mode,account,model,agent,repo,branch,cwd,worktree,lines_changed,version,session_name|added_dirs|sessions,balance,subscription|context,cache_ratio,prompt_cache,cost,today,week,total_tokens|loc,session_time,thinking_time,speed,efficiency,tool_calls,compactions|activity|agents|todos|orchestrator"
+LAYOUT_EXPANDED="mode,account,model,agent,repo,branch,cwd,worktree,lines_changed,version,session_name|added_dirs|sessions,balance,subscription|context,cache_ratio,prompt_cache,cost,today,week,total_tokens,last_turn|loc,session_time,thinking_time,speed,efficiency,tool_calls,compactions|activity|agents|todos|orchestrator"
 LAYOUT_COMPACT="mode,account,model,agent,repo,branch,cwd,worktree,added_dirs,context|sessions,balance,cost,today,week,subscription|activity,agents,todos,orchestrator"
 
 # ---------------------------------------------------------------------------
@@ -1133,7 +1140,7 @@ apply_preset() {
     case "$1" in
         full)
             for _v in cwd git_dirty git_ahead_behind git_file_stats activity agents agent_effort todos orchestrator \
-                      added_dirs prompt_cache today week session_name usage_pace compactions speed; do
+                      added_dirs prompt_cache today week session_name usage_pace compactions speed last_turn; do
                 printf -v "cfg_show_${_v}" '%s' 1
             done
             ;;
@@ -1151,7 +1158,7 @@ apply_preset() {
                       git_file_stats provider mode account subscription cost total_tokens loc \
                       session_time thinking_time cache_ratio efficiency tool_calls \
                       activity agents agent_effort todos orchestrator added_dirs prompt_cache \
-                      today week session_name usage_pace compactions speed; do
+                      today week session_name usage_pace compactions speed last_turn; do
                 printf -v "cfg_show_${_v}" '%s' 0
             done
             cfg_layout="compact"
@@ -1207,6 +1214,7 @@ if [ -f "$CONFIG_FILE" ]; then
             ["external_usage_max_age", s(.external_usage_max_age)],
             ["external_usage_write_path", s(.external_usage_write_path)],
             ["prompt_cache_ttl_seconds", s(.prompt_cache_ttl_seconds)],
+            ["prompt_cache_format", s(.prompt_cache_format)],
             ["hyperlinks", s(.hyperlinks)],
             ["added_dirs_max", s(.added_dirs_max)],
             ["added_dirs_name_width", s(.added_dirs_name_width)],
@@ -1215,6 +1223,7 @@ if [ -f "$CONFIG_FILE" ]; then
             ["right_align", (.right_align | if type == "array" then join(",") elif type == "string" then . else "" end)],
             ["push_warning_threshold", s(.git.push_warning_threshold)],
             ["push_critical_threshold", s(.git.push_critical_threshold)],
+            ["protected_branches", (.git.protected_branches | if type == "array" then map(strings) | join(" ") elif type == "string" then . else "" end)],
             ["git_timeout_seconds", s(.git.timeout_seconds)],
             ["jj_enabled", s(.jj.enabled)]
           ]
@@ -1263,6 +1272,7 @@ if [ -f "$CONFIG_FILE" ]; then
                 external_usage_path) [ -n "$_v" ] && cfg_external_usage_path="$_v" ;;
                 external_usage_max_age) if is_num "$_v" && [ "${_v%.*}" -ge 0 ]; then cfg_external_usage_max_age="${_v%.*}"; else config_reject "$_k"; fi ;;
                 external_usage_write_path) [ -n "$_v" ] && cfg_external_usage_write_path="$_v" ;;
+                prompt_cache_format) case "$_v" in absolute|relative) cfg_prompt_cache_format="$_v" ;; *) config_reject "$_k" ;; esac ;;
                 prompt_cache_ttl_seconds) if is_num "$_v" && [ "${_v%.*}" -ge 60 ]; then cfg_prompt_cache_ttl_seconds="${_v%.*}"; else config_reject "$_k"; fi ;;
                 hyperlinks) if _b=$(to_bool "$_v"); then cfg_hyperlinks="$_b"; else config_reject "$_k"; fi ;;
                 added_dirs_max) if is_num "$_v" && [ "${_v%.*}" -ge 1 ] && [ "${_v%.*}" -le 20 ]; then cfg_added_dirs_max="${_v%.*}"; else config_reject "$_k"; fi ;;
@@ -1288,10 +1298,11 @@ if [ -f "$CONFIG_FILE" ]; then
                 lines) [ -n "$_v" ] && cfg_lines="$_v" ;;
                 push_warning_threshold) if is_num "$_v"; then cfg_push_warning="${_v%.*}"; else config_reject "$_k"; fi ;;
                 push_critical_threshold) if is_num "$_v"; then cfg_push_critical="${_v%.*}"; else config_reject "$_k"; fi ;;
+                protected_branches) cfg_protected_branches=" $(trim_ws "$_v") " ;;
                 display_*)
                     _b=$(to_bool "$_v") || { config_reject "$_k"; continue; }
                     case "${_k#display_}" in
-                        model|mode|account|repo|branch|cwd|worktree|lines_changed|version|git_dirty|git_ahead_behind|git_file_stats|provider|effort|subscription|sessions|balance|context|cost|total_tokens|loc|session_time|thinking_time|cache_ratio|efficiency|tool_calls|activity|agents|agent_effort|todos|orchestrator|added_dirs|prompt_cache|today|week|session_name|usage_pace|compactions|speed)
+                        model|mode|account|repo|branch|cwd|worktree|lines_changed|version|git_dirty|git_ahead_behind|git_file_stats|provider|effort|subscription|sessions|balance|context|cost|total_tokens|loc|session_time|thinking_time|cache_ratio|efficiency|tool_calls|activity|agents|agent_effort|todos|orchestrator|added_dirs|prompt_cache|today|week|session_name|usage_pace|compactions|speed|last_turn)
                             printf -v "cfg_show_${_k#display_}" '%s' "$_b" ;;
                     esac
                     ;;
@@ -1358,6 +1369,7 @@ case "$cfg_language" in
         L_COST="Cost"
         L_COST_EST="Cost est."
         L_TOTAL_TOKENS="Tok"
+        L_LAST_TURN="Last turn"
         L_LOC="LOC"
         L_SESSION_TIME="Session"
         L_THINKING="Thinking"
@@ -1372,6 +1384,7 @@ case "$cfg_language" in
         L_BUCKET_OTHER="Other"
         L_ADDED_DIRS="Added dirs:"
         L_PROMPT_CACHE="⏱ until"
+        L_PROMPT_CACHE_LEFT="⏱"
         L_PROMPT_CACHE_EXPIRED="⏱ expired"
         L_TODAY="Today"
         L_WEEK="Week"
@@ -2123,12 +2136,13 @@ todo_value=""
 compactions_count=""
 prompt_cache_expiry=""; prompt_cache_ttl=""; prompt_cache_fallback_base=""
 speed_value=""
+last_turn_tokens=""
 
 _need_transcript=0
 for _flag in "$cfg_show_total_tokens" "$cfg_show_tool_calls" "$cfg_show_efficiency" \
              "$cfg_show_activity" "$cfg_show_agents" "$cfg_show_todos" \
              "$cfg_show_compactions" "$cfg_show_prompt_cache" "$cfg_show_speed" \
-             "$cfg_show_effort"; do
+             "$cfg_show_effort" "$cfg_show_last_turn"; do
     [ "$_flag" = "1" ] && _need_transcript=1
 done
 [ "$_want_transcript_model" -eq 1 ] && _need_transcript=1
@@ -2173,6 +2187,8 @@ task_index = {}
 next_task_id = 1
 task_statuses = {'pending', 'in_progress', 'completed'}
 latest_model = ''
+# Message id -> tokens of each assistant response since the last real prompt.
+turn_usage = {}
 # A mod such as effortless rewrites each request's effort as it is sent, so the
 # app's .effort.level keeps showing the /effort setting; the transcript row
 # records the effort the request actually ran at.
@@ -2281,7 +2297,27 @@ def is_async_launch(block):
 
 # A background agent's tool_result lands at launch; it finishes when a
 # task-notification is enqueued, or, in forked/resumed sessions, when a
-# queued_command attachment carries the same notice.
+# queued_command attachment or a task-notification user turn carries the same
+# notice. A fork can keep only that user turn.
+def is_task_notification_turn(obj):
+    origin = obj.get('origin')
+    return obj.get('type') == 'user' and isinstance(origin, dict) and origin.get('kind') == 'task-notification'
+
+
+# A main-conversation user row starts a new turn unless it is a tool result, a
+# compaction summary or a background task's notice, which continue the current one.
+def is_prompt(obj):
+    if obj.get('type') != 'user' or obj.get('isSidechain') or obj.get('isMeta') or obj.get('isCompactSummary'):
+        return False
+    if is_task_notification_turn(obj):
+        return False
+    message = obj.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return True
+    return isinstance(content, list) and not any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content)
+
+
 def task_notice(obj):
     notice = None
     if obj.get('type') == 'queue-operation' and obj.get('operation') == 'enqueue':
@@ -2290,6 +2326,9 @@ def task_notice(obj):
         attachment = obj.get('attachment')
         if isinstance(attachment, dict) and attachment.get('type') == 'queued_command':
             notice = attachment.get('prompt')
+    elif is_task_notification_turn(obj):
+        message = obj.get('message')
+        notice = message.get('content') if isinstance(message, dict) else None
     if isinstance(notice, list):
         notice = ''.join(b.get('text', '') for b in notice if isinstance(b, dict) and isinstance(b.get('text'), str))
     if not isinstance(notice, str):
@@ -2445,6 +2484,8 @@ try:
                 continue
             if obj.get('type') == 'system' and obj.get('subtype') == 'compact_boundary':
                 compactions += 1
+            if is_prompt(obj):
+                turn_usage = {}
             finished_id = task_notice(obj)
             if finished_id in tools_by_id:
                 tools_by_id[finished_id]['done'] = True
@@ -2468,6 +2509,11 @@ try:
                 out = usage.get('output_tokens')
                 if isinstance(out, (int, float)):
                     total_out += out
+                # Rows streamed from one response repeat its usage under the same id.
+                turn_key = msg.get('id') if isinstance(msg.get('id'), str) else len(turn_usage)
+                turn_usage[turn_key] = sum(v for k in ('input_tokens', 'cache_creation_input_tokens',
+                                                       'cache_read_input_tokens', 'output_tokens')
+                                           for v in [usage.get(k)] if isinstance(v, (int, float)))
                 if not obj.get('isSidechain') and isinstance(obj.get('effort'), str) and obj.get('effort'):
                     latest_effort = clean(obj.get('effort'), 20)
                 if not obj.get('isSidechain') and row_epoch is not None:
@@ -2589,6 +2635,8 @@ except Exception:
     pass
 
 print(f'TOKENS\x1f{int(total_in)}\x1f{int(total_out)}')
+if turn_usage:
+    print(f'LASTTURN\x1f{int(sum(turn_usage.values()))}')
 if latest_model:
     print(f'MODEL\x1f{latest_model}')
 if latest_effort:
@@ -2657,6 +2705,8 @@ PYEOF
             case "$_tag" in
                 TOKENS)
                     session_total_input="$_a"; session_total_output="$_b" ;;
+                LASTTURN)
+                    is_num "$_a" && last_turn_tokens="$_a" ;;
                 MODEL)
                     transcript_model="$_a" ;;
                 EFFORT)
@@ -2873,8 +2923,13 @@ fi
 _branch_part=""
 if [ "$cfg_show_branch" = "1" ] && [ -n "$git_branch" ]; then
     _branch_display="$git_branch"
+    _branch_color="$C_BRANCH"
+    if [[ "$cfg_protected_branches" == *" ${git_branch} "* ]]; then
+        _branch_display="🚨${_branch_display}🚨"
+        _branch_color="$RED"
+    fi
     [ "$cfg_show_git_dirty" = "1" ] && [ "$git_dirty" = "1" ] && _branch_display="${_branch_display}*"
-    _branch_part="${C_BRANCH}${_branch_display}${RESET}"
+    _branch_part="${_branch_color}${_branch_display}${RESET}"
     # An unresolved jj conflict is the one state worth a colour of its own here:
     # it blocks the next operation, which a dirty marker does not.
     [ "$jj_conflict" = "1" ] && _branch_part="${_branch_part} ${RED}⚠${RESET}"
@@ -3384,6 +3439,11 @@ if [ "$cfg_show_total_tokens" = "1" ] && is_num "$session_total_input" && is_num
     seg_total_tokens="$(muted "${L_TOTAL_TOKENS} ${_in_fmt}/${_out_fmt}")"
 fi
 
+seg_last_turn=""
+if [ "$cfg_show_last_turn" = "1" ] && is_num "$last_turn_tokens" && [ "$last_turn_tokens" -gt 0 ]; then
+    seg_last_turn="$(muted "${L_LAST_TURN} $(fmt_tokens_k "$last_turn_tokens")")"
+fi
+
 seg_loc=""
 if [ -n "$loc_value" ]; then
     seg_loc="$(muted "${L_LOC} ${loc_value}")"
@@ -3419,11 +3479,12 @@ if [ "$cfg_show_cache_ratio" = "1" ]; then
     [ -n "$cache_ratio" ] && seg_cache_ratio="$(muted "${L_CACHE_RATIO} ${cache_ratio}%")"
 fi
 
-# Prompt-cache expiry. A CLOCK TIME, never a countdown: the statusline only
-# repaints while Claude Code is active, so between turns — exactly when the
-# cache is draining — a countdown freezes and keeps reporting a number that has
-# stopped being true, while a clock time stays correct however stale the render
-# is. The tier comes from the transcript's own cache write (5 minutes vs. one
+# Prompt-cache expiry. A CLOCK TIME by default: the statusline only repaints
+# while Claude Code is active, so between turns — exactly when the cache is
+# draining — a countdown freezes and keeps reporting a number that has stopped
+# being true, while a clock time stays correct however stale the render is.
+# prompt_cache_format "relative" opts into the countdown for statuslines that
+# refresh on their own. The tier comes from the transcript's own cache write (5 minutes vs. one
 # hour); prompt_cache_ttl_seconds only fills in for transcripts recording
 # neither, and never overrides one that does. Claude Code v2.1.260+ sends the
 # real expiry on stdin, which outranks the estimate; Antigravity and older
@@ -3445,6 +3506,12 @@ if [ "$cfg_show_prompt_cache" = "1" ]; then
         debug_log "prompt cache: expiry=${_pc_expiry} tier=${prompt_cache_ttl:-fallback ${_pc_fallback_ttl}}s"
         if [ "$_pc_expiry" -le "$(date +%s)" ]; then
             [ "$stdin_pc_warm" = "true" ] || seg_prompt_cache="${ORANGE}${L_PROMPT_CACHE_EXPIRED}${RESET}"
+        elif [ "$cfg_prompt_cache_format" = "relative" ]; then
+            _pc_left=$(( _pc_expiry - $(date +%s) ))
+            if [ "$_pc_left" -lt 60 ]; then _pc_left_text="${_pc_left}s"
+            else _pc_left_text=$(fmt_countdown_epoch "$_pc_expiry")
+            fi
+            seg_prompt_cache="$(muted "${L_PROMPT_CACHE_LEFT} ${_pc_left_text}")"
         else
             _pc_clock=$(format_reset_marker "$_pc_expiry" clock)
             [ -n "$_pc_clock" ] && seg_prompt_cache="$(muted "${L_PROMPT_CACHE} ${_pc_clock}")"
@@ -3556,6 +3623,7 @@ segment_value() {
         context) printf '%s' "$seg_context" ;;
         cost) printf '%s' "$seg_cost" ;;
         total_tokens) printf '%s' "$seg_total_tokens" ;;
+        last_turn) printf '%s' "$seg_last_turn" ;;
         loc) printf '%s' "$seg_loc" ;;
         session_time) printf '%s' "$seg_session_time" ;;
         thinking_time) printf '%s' "$seg_thinking_time" ;;

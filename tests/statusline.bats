@@ -431,6 +431,30 @@ EOF
     [[ "$plain" == *":main* ?1"* ]]
 }
 
+@test "a protected branch renders flagged and red" {
+    repo="$BATS_TEST_TMPDIR/protected-repo"
+    mkdir -p "$repo"
+    git -C "$repo" init -q -b main
+    git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+    echo '{"git":{"protected_branches":["main","master"]}}' > "$HOME/.claude/super-status/config.json"
+    payload=$(printf '{"model":{"display_name":"Opus"},"workspace":{"project_dir":"%s"},"cwd":"%s"}' "$repo" "$repo")
+    run_statusline "$payload"
+    [[ "$(strip_ansi "$output")" == *":🚨main🚨"* ]] || false
+    [[ "$output" == *$'\033[31m🚨main🚨'* ]] || false
+}
+
+@test "an unlisted branch is not flagged" {
+    repo="$BATS_TEST_TMPDIR/unprotected-repo"
+    mkdir -p "$repo"
+    git -C "$repo" init -q -b feature
+    git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+    echo '{"git":{"protected_branches":["main"]}}' > "$HOME/.claude/super-status/config.json"
+    payload=$(printf '{"model":{"display_name":"Opus"},"workspace":{"project_dir":"%s"},"cwd":"%s"}' "$repo" "$repo")
+    run_statusline "$payload"
+    [[ "$(strip_ansi "$output")" == *":feature"* ]] || false
+    [[ "$output" != *"🚨"* ]] || false
+}
+
 @test "cwd segment is hidden by default" {
     repo="$BATS_TEST_TMPDIR/cwd-repo"
     mkdir -p "$repo/src/lib"

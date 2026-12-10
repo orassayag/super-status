@@ -39,8 +39,10 @@ def script_keys():
     block = script[start:end]
 
     keys = set(re.findall(r'\["[a-z_]+",\s*s\(\.([a-zA-Z_][\w.]*)\)\]', block))
-    # The two keys whose jq is a transform rather than a bare s(.path).
-    keys |= {m for m in re.findall(r'\["(lines|right_align)",', block)}
+    # Keys whose jq is a transform rather than a bare s(.path): lines, and the
+    # ones accepting a string or an array, written (.path | if type == "array" ...).
+    keys |= {m for m in re.findall(r'\["(lines)",', block)}
+    keys |= set(re.findall(r'\(\.([a-zA-Z_][\w.]*)\s*\|\s*if type == "array"', block))
     # The map-valued sections, each spliced in as + ((.name // {}) | ...).
     keys |= set(re.findall(r'\+\s*\(\(\.(\w+)\s*//\s*\{\}\)', block))
 

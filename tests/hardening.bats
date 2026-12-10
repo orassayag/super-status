@@ -337,6 +337,67 @@ PY
     [[ "$plain" != *"expired"* ]]
 }
 
+@test "prompt_cache_format relative shows the time left instead of a clock time" {
+    write_config '{"display":{"prompt_cache":true},"prompt_cache_format":"relative"}'
+    expires=$(( $(date +%s) + 270 ))
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"workspace\":{\"project_dir\":\"/a/b\"},\"prompt_cache\":{\"expires_at\":$expires}}"
+    plain=$(strip_ansi "$output")
+    [[ "$plain" =~ "⏱ "[34]"m" ]] || false
+    [[ "$plain" != *"until"* ]] || false
+}
+
+@test "prompt_cache_format relative shows seconds in the last minute" {
+    write_config '{"display":{"prompt_cache":true},"prompt_cache_format":"relative"}'
+    expires=$(( $(date +%s) + 40 ))
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"workspace\":{\"project_dir\":\"/a/b\"},\"prompt_cache\":{\"expires_at\":$expires}}"
+    [[ "$(strip_ansi "$output")" =~ "⏱ "[0-9]+"s" ]] || false
+}
+
+@test "an unknown prompt_cache_format is rejected and the clock time stays" {
+    write_config '{"display":{"prompt_cache":true},"prompt_cache_format":"countdown"}'
+    expires=$(( $(date +%s) + 1800 ))
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"workspace\":{\"project_dir\":\"/a/b\"},\"prompt_cache\":{\"expires_at\":$expires}}"
+    plain=$(strip_ansi "$output")
+    [[ "$plain" == *"⏱ until"* ]] || false
+    [[ "$plain" == *"prompt_cache_format"* ]] || false
+}
+
+# --- last turn tokens --------------------------------------------------------
+
+@test "last_turn sums only the responses since the latest real prompt" {
+    transcript="$BATS_TEST_TMPDIR/turns.jsonl"
+    python3 - "$transcript" <<'PY'
+import json, sys
+def prompt(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+def reply(msg_id, tokens):
+    return {"type": "assistant", "message": {"role": "assistant", "id": msg_id, "model": "claude-opus-5",
+            "usage": {"input_tokens": tokens, "output_tokens": 0}, "content": []}}
+rows = [
+    prompt("first"), reply("m1", 90000),
+    prompt("second"), reply("m2", 1000),
+    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "ok"}]}},
+    reply("m3", 2000), reply("m3", 2000),
+    {"type": "user", "origin": {"kind": "task-notification"},
+     "message": {"role": "user", "content": "<task-notification><task-id>a</task-id></task-notification>"}},
+    reply("m4", 500),
+]
+with open(sys.argv[1], "w") as fh:
+    for row in rows:
+        fh.write(json.dumps(row) + "\n")
+PY
+    write_config '{"display":{"last_turn":true}}'
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"turns\",\"transcript_path\":\"$transcript\",\"workspace\":{\"project_dir\":\"/a/b\"}}"
+    [[ "$(strip_ansi "$output")" == *"Last turn 3.5k"* ]] || false
+}
+
+@test "last_turn is off by default" {
+    transcript="$BATS_TEST_TMPDIR/turns-off.jsonl"
+    write_hostile_transcript "$transcript"
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"turnsoff\",\"transcript_path\":\"$transcript\",\"workspace\":{\"project_dir\":\"/a/b\"}}"
+    [[ "$(strip_ansi "$output")" != *"Last turn"* ]] || false
+}
+
 # --- today's spend ----------------------------------------------------------
 
 @test "today's spend counts only what a session spends after it is first seen" {
@@ -754,12 +815,15 @@ def launch(tool_id, desc):
        "message": {"role": "user", "content": [
          {"type": "tool_result", "tool_use_id": tool_id, "content": "launched"}]}},
     ]
-rows = launch("t1", "Queue done") + launch("t2", "Attachment done") + launch("t3", "Still going")
+rows = launch("t1", "Queue done") + launch("t2", "Attachment done") + launch("t3", "Still going") + launch("t4", "Fork done")
 rows.append({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-16T10:05:00Z",
              "content": "<task-notification>\n<task-id>agent-t1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n</task-notification>"})
 rows.append({"type": "attachment", "timestamp": "2026-10-16T10:06:00Z",
              "attachment": {"type": "queued_command",
                             "prompt": "<task-notification>\n<task-id>agent-t2</task-id>\n<status>completed</status>\n</task-notification>"}})
+rows.append({"type": "user", "timestamp": "2026-10-16T10:07:00Z", "origin": {"kind": "task-notification"},
+             "message": {"role": "user",
+                         "content": "<task-notification>\n<task-id>agent-t4</task-id>\n<status>completed</status>\n</task-notification>"}})
 with open(sys.argv[1], "w") as f:
     for row in rows:
         f.write(json.dumps(row) + "\n")
@@ -776,6 +840,7 @@ PY
     [[ "$plain" == *"Still going"* ]] || false
     [[ "$plain" != *"Queue done"* ]] || false
     [[ "$plain" != *"Attachment done"* ]] || false
+    [[ "$plain" != *"Fork done"* ]] || false
 }
 
 # --- concurrent day ledger ------------------------------------------------------
