@@ -44,6 +44,7 @@ WHITE=$'\033[37m'
 RED=$'\033[31m'
 BOLD_RED=$'\033[1;31m'
 ORANGE=$'\033[38;5;208m'
+YELLOW=$'\033[38;5;220m'
 
 # ---------------------------------------------------------------------------
 # Config defaults — a missing/empty config.json yields exactly these, which
@@ -196,6 +197,9 @@ cfg_protected_branches=""
 
 cfg_ctx_warn=70
 cfg_ctx_crit=90
+# Optional yellow step below the warning; empty or 0 = off.
+cfg_5h_caution=""
+cfg_7d_caution=""
 cfg_5h_warn=70
 cfg_5h_crit=90
 cfg_7d_warn=50
@@ -462,13 +466,14 @@ infer_context_budget() {
     done
 }
 
-# $1 pct, $2 warning threshold, $3 critical threshold
+# $1 pct, $2 warning threshold, $3 critical threshold, $4 caution threshold (optional)
 usage_color() {
-    local u="$1" warn="$2" crit="$3"
+    local u="$1" warn="$2" crit="$3" caution="${4:-0}"
     is_num "$u" || { printf '%s' "$GREY"; return; }
     u=${u%.*}
     if [ "$u" -ge 100 ] || [ "$u" -ge "$crit" ]; then printf '%s' "$RED"
     elif [ "$u" -ge "$warn" ]; then printf '%s' "$ORANGE"
+    elif [ "$caution" -gt 0 ] && [ "$u" -ge "$caution" ]; then printf '%s' "$YELLOW"
     else printf '%s' "$GREEN"
     fi
 }
@@ -1322,8 +1327,10 @@ if [ -f "$CONFIG_FILE" ]; then
                     case "${_k#threshold_}" in
                         context_warning) cfg_ctx_warn="${_v%.*}" ;;
                         context_critical) cfg_ctx_crit="${_v%.*}" ;;
+                        five_hour_caution) cfg_5h_caution="${_v%.*}" ;;
                         five_hour_warning) cfg_5h_warn="${_v%.*}" ;;
                         five_hour_critical) cfg_5h_crit="${_v%.*}" ;;
+                        seven_day_caution) cfg_7d_caution="${_v%.*}" ;;
                         seven_day_warning) cfg_7d_warn="${_v%.*}" ;;
                         seven_day_critical) cfg_7d_crit="${_v%.*}" ;;
                     esac
@@ -2179,6 +2186,9 @@ tools_by_id = {}
 # A background agent's completion notice may name only its task id, which is
 # the agentId its launch result reported.
 agent_launches = {}
+# TaskStop call id -> the task id it asked to stop. No completion notice follows
+# a successful stop, so its result is the only record that the agent ended.
+stop_requests = {}
 todos = []
 # Task id -> index in todos; -1 retires an id whose task was deleted or dropped
 # by a TodoWrite, so it never falls back to whichever task now holds its slot.
@@ -2618,6 +2628,8 @@ try:
                         entry['amodel'] = clean(tool_input.get('model'), 20)
                     if low in task_tools and isinstance(tool_input, dict):
                         apply_task_tool(low, tool_input, entry['id'])
+                    if low == 'taskstop' and isinstance(tool_input, dict):
+                        stop_requests[entry['id']] = tool_input.get('task_id')
                     tools.append(entry)
                     if entry['id']:
                         tools_by_id[entry['id']] = entry
@@ -2631,6 +2643,12 @@ try:
                         if isinstance(agent_id, str) and agent_id:
                             agent_launches[agent_id] = tool_id
                             tools_by_id[tool_id]['agent_id'] = agent_id
+                        if tool_id in stop_requests and not block.get('is_error'):
+                            # The call may name the agent; the result carries its id.
+                            stopped = launch.get('task_id') or stop_requests[tool_id]
+                            launch_id = agent_launches.get(stopped) if isinstance(stopped, str) else None
+                            if launch_id in tools_by_id:
+                                tools_by_id[launch_id]['done'] = True
 except Exception:
     pass
 
@@ -2701,6 +2719,7 @@ PYEOF
 
     if [ -s "$_tr_file" ]; then
         _now_epoch=$(date +%s)
+        AGENT_STALE_SECONDS=43200
         while IFS=$'\x1f' read -r _tag _a _b _c _d _e; do
             case "$_tag" in
                 TOKENS)
@@ -2751,6 +2770,9 @@ PYEOF
                     ;;
                 AGENT)
                     # _a start epoch, _b subagent type, _c model, _d description, _e effort
+                    # A crash can leave an agent's finish unrecorded. Checked here,
+                    # not in the cached pass, because an idle transcript never re-runs it.
+                    is_num "$_a" && [ $(( _now_epoch - _a )) -gt "$AGENT_STALE_SECONDS" ] && continue
                     _ag="${ORANGE}◐${RESET} ${CYAN}${_b}${RESET}"
                     _ag_tags="$_c"
                     if [ "$cfg_show_agent_effort" = "1" ] && [ -n "$_e" ]; then
@@ -3045,7 +3067,7 @@ seg_subscription="$subscription_value"
 
 # Sessions: 5h / Nd usage (Nd = actual days remaining until the weekly window
 # resets, computed live — not hardcoded to "7d", since it's a rolling window).
-# Bars are colored to match their usage color (green/orange/red). Each reset
+# Bars are colored to match their usage color (green/yellow/orange/red). Each reset
 # is the relative countdown plus an absolute "when" marker in parens: the 5h
 # window always shows a clock time (HH:MM) since it's always hours away; the
 # weekly window shows HH:MM when it lands today, else a date (dd/MM).
@@ -3054,8 +3076,8 @@ if [ "$IS_SUBSCRIPTION" -eq 1 ] && [ "$cfg_show_sessions" = "1" ]; then
     five_pct=${five_util_probe%.*}; is_num "$five_pct" || five_pct=0
     seven_pct=${seven_util_probe%.*}; is_num "$seven_pct" || seven_pct=0
 
-    five_color=$(usage_color "$five_pct" "$cfg_5h_warn" "$cfg_5h_crit")
-    seven_color=$(usage_color "$seven_pct" "$cfg_7d_warn" "$cfg_7d_crit")
+    five_color=$(usage_color "$five_pct" "$cfg_5h_warn" "$cfg_5h_crit" "$cfg_5h_caution")
+    seven_color=$(usage_color "$seven_pct" "$cfg_7d_warn" "$cfg_7d_crit" "$cfg_7d_caution")
 
     # Pace colors only the marker: a projection early in a window swings wildly,
     # and the bar's color must keep matching the percentage it sits next to.
@@ -3105,7 +3127,7 @@ if [ "$IS_SUBSCRIPTION" -eq 1 ] && [ "$cfg_show_sessions" = "1" ]; then
     # not cached across sessions like the 5h/7d windows.
     if is_num "$spend_util_probe"; then
         _sl_pct=${spend_util_probe%.*}
-        _sl_color=$(usage_color "$_sl_pct" "$cfg_5h_warn" "$cfg_5h_crit")
+        _sl_color=$(usage_color "$_sl_pct" "$cfg_5h_warn" "$cfg_5h_crit" "$cfg_5h_caution")
         _sl_bar=$(render_bar "$_sl_pct" "$_sl_color")
         seg_sessions="${seg_sessions} $(muted "|") ${C_LABEL}${L_SPEND_LIMIT}${RESET} ${_sl_bar} ${_sl_color}${_sl_pct}%${RESET}"
         _sl_countdown=$(fmt_countdown_epoch "$spend_reset")
@@ -3122,7 +3144,7 @@ if [ "$IS_SUBSCRIPTION" -eq 1 ] && [ "$cfg_show_sessions" = "1" ]; then
             _ms_name=$(sanitize_text "$_ms_name")
             [ -n "$_ms_name" ] || continue
             _ms_pct=${_ms_pct%.*}; is_num "$_ms_pct" || continue
-            _ms_color=$(usage_color "$_ms_pct" "$cfg_7d_warn" "$cfg_7d_crit")
+            _ms_color=$(usage_color "$_ms_pct" "$cfg_7d_warn" "$cfg_7d_crit" "$cfg_7d_caution")
             _ms_bar=$(render_bar "$_ms_pct" "$_ms_color")
             seg_sessions="${seg_sessions} $(muted "|") ${C_LABEL}${_ms_name}${RESET} ${_ms_bar} ${_ms_color}${_ms_pct}%${RESET}"
             _ms_reset_countdown=$(fmt_countdown_epoch "$_ms_reset")
@@ -3162,7 +3184,7 @@ if [ "$IS_OPENROUTER" -eq 1 ] && [ "$cfg_show_balance" = "1" ] && [ -n "$OPENROU
         if is_num "$or_total" && is_num "$or_used"; then
             or_remaining=$(awk "BEGIN{printf \"%.2f\", $or_total - $or_used}")
             or_used_pct=$(awk "BEGIN{ if ($or_total > 0) printf \"%.0f\", ($or_used/$or_total)*100; else print 0 }")
-            or_color=$(usage_color "$or_used_pct" "$cfg_5h_warn" "$cfg_5h_crit")
+            or_color=$(usage_color "$or_used_pct" "$cfg_5h_warn" "$cfg_5h_crit" "$cfg_5h_caution")
             or_bar=$(render_bar "$or_used_pct" "$or_color")
             seg_balance="${C_LABEL}${L_BALANCE}${RESET} ${or_bar} ${or_color}${or_used_pct}%${RESET} $(muted "\$$(printf "%.2f" "$or_remaining")/\$$(printf "%.2f" "$or_total")")"
         fi
@@ -3260,7 +3282,7 @@ if [ -z "$seg_balance" ] && [ "$cfg_show_balance" = "1" ] \
         if is_num "$_ac_spend"; then
             _ac_left=$(awk "BEGIN{v=$cfg_api_credit_balance-$_ac_spend; printf \"%.2f\", (v<0?0:v)}")
             _ac_pct=$(awk "BEGIN{ if ($cfg_api_credit_balance>0) { p=($_ac_spend/$cfg_api_credit_balance)*100; printf \"%.0f\", (p>100?100:p) } else print 0 }")
-            _ac_color=$(usage_color "$_ac_pct" "$cfg_5h_warn" "$cfg_5h_crit")
+            _ac_color=$(usage_color "$_ac_pct" "$cfg_5h_warn" "$cfg_5h_crit" "$cfg_5h_caution")
             seg_balance="${C_LABEL}${L_BALANCE}${RESET} $(render_bar "$_ac_pct" "$_ac_color") ${_ac_color}${_ac_pct}%${RESET} $(muted "\$${_ac_left}/\$${_ac_total}${_ac_marker:+ (${_ac_caveat}${L_BAL_AS_OF} ${_ac_marker})}")"
         else
             seg_balance="${C_LABEL}${L_BALANCE}${RESET} $(muted "\$${_ac_total}${_ac_marker:+ (${L_BAL_DECLARED} ${_ac_marker})}")"

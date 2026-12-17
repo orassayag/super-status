@@ -324,6 +324,14 @@ SUBSCRIPTION_PAYLOAD='{"model":{"display_name":"Opus"},"workspace":{"project_dir
 
 # --- e2e: transcript-derived lines ------------------------------------------
 
+# Agents launched over 12 hours ago are hidden, so a fixture with a running agent
+# needs recent timestamps: moves its fixed hour to the previous one.
+use_recent_hour() { # $1 = transcript path
+    local hour
+    hour=$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:", time.gmtime(time.time() - 3600)))' | tr -d '\r')
+    sed "s/2026-07-17T10:/${hour}/" "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
 write_transcript() {
     cat > "$BATS_TEST_TMPDIR/transcript.jsonl" <<'EOF'
 {"timestamp":"2026-07-17T10:00:00.000Z","message":{"role":"assistant","usage":{"input_tokens":100,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":500},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/x/auth.ts"}},{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/x/b.ts"}},{"type":"tool_use","id":"t3","name":"Grep","input":{"pattern":"foo"}}]}}
@@ -331,6 +339,7 @@ write_transcript() {
 {"timestamp":"2026-07-17T10:01:00.000Z","message":{"role":"assistant","usage":{"input_tokens":150,"output_tokens":700},"content":[{"type":"tool_use","id":"t4","name":"TodoWrite","input":{"todos":[{"content":"Fix auth bug","activeForm":"Fixing auth bug","status":"in_progress"},{"content":"Add tests","status":"pending"},{"content":"Read code","status":"completed"}]}},{"type":"tool_use","id":"t5","name":"Task","input":{"description":"Finding auth code","subagent_type":"Explore","model":"haiku"}},{"type":"tool_use","id":"t6","name":"Edit","input":{"file_path":"/x/auth.ts"}}]}}
 {"timestamp":"2026-07-17T10:01:10.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t4"}]}}
 EOF
+    use_recent_hour "$BATS_TEST_TMPDIR/transcript.jsonl"
 }
 
 transcript_payload() {
@@ -409,6 +418,7 @@ EOF
     pad=$(printf 'a%.0s' {1..48})
     printf '{"timestamp":"2026-07-17T10:00:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"e1","name":"Task","input":{"description":"%s\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67 x","subagent_type":"Explore"}},{"type":"tool_use","id":"e2","name":"Task","input":{"description":"%sbe\\u0301 x","subagent_type":"Plan"}}]}}\n' \
         "$pad" "$pad" > "$BATS_TEST_TMPDIR/transcript.jsonl"
+    use_recent_hour "$BATS_TEST_TMPDIR/transcript.jsonl"
     run_statusline "$(transcript_payload)"
     plain=$(strip_ansi "$output")
     [[ "$plain" == *"Explore: ${pad} ("* ]]

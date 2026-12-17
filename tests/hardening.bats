@@ -803,25 +803,26 @@ PY
 
 write_background_transcript() { # $1 = path
     python3 - "$1" <<'PY'
-import json, sys
+import json, sys, time
+hour = time.strftime("%Y-%m-%dT%H:", time.gmtime(time.time() - 3600))
 def launch(tool_id, desc):
     return [
-      {"type": "assistant", "timestamp": "2026-10-16T10:00:00Z",
+      {"type": "assistant", "timestamp": hour + "00:00Z",
        "message": {"role": "assistant", "content": [
          {"type": "tool_use", "id": tool_id, "name": "Agent",
           "input": {"description": desc, "subagent_type": "reviewer", "run_in_background": True}}]}},
-      {"type": "user", "timestamp": "2026-10-16T10:00:01Z",
+      {"type": "user", "timestamp": hour + "00:01Z",
        "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "agent-" + tool_id},
        "message": {"role": "user", "content": [
          {"type": "tool_result", "tool_use_id": tool_id, "content": "launched"}]}},
     ]
 rows = launch("t1", "Queue done") + launch("t2", "Attachment done") + launch("t3", "Still going") + launch("t4", "Fork done")
-rows.append({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-16T10:05:00Z",
+rows.append({"type": "queue-operation", "operation": "enqueue", "timestamp": hour + "05:00Z",
              "content": "<task-notification>\n<task-id>agent-t1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n</task-notification>"})
-rows.append({"type": "attachment", "timestamp": "2026-10-16T10:06:00Z",
+rows.append({"type": "attachment", "timestamp": hour + "06:00Z",
              "attachment": {"type": "queued_command",
                             "prompt": "<task-notification>\n<task-id>agent-t2</task-id>\n<status>completed</status>\n</task-notification>"}})
-rows.append({"type": "user", "timestamp": "2026-10-16T10:07:00Z", "origin": {"kind": "task-notification"},
+rows.append({"type": "user", "timestamp": hour + "07:00Z", "origin": {"kind": "task-notification"},
              "message": {"role": "user",
                          "content": "<task-notification>\n<task-id>agent-t4</task-id>\n<status>completed</status>\n</task-notification>"}})
 with open(sys.argv[1], "w") as f:
@@ -841,6 +842,92 @@ PY
     [[ "$plain" != *"Queue done"* ]] || false
     [[ "$plain" != *"Attachment done"* ]] || false
     [[ "$plain" != *"Fork done"* ]] || false
+}
+
+write_stop_transcript() { # $1 = path
+    python3 - "$1" <<'PY'
+import json, sys, time
+hour = time.strftime("%Y-%m-%dT%H:", time.gmtime(time.time() - 3600))
+def row(kind, block, result=None):
+    out = {"type": kind, "timestamp": hour + "00:00Z", "message": {"role": kind, "content": [block]}}
+    if result is not None:
+        out["toolUseResult"] = result
+    return out
+def launch(tool_id, desc):
+    return [row("assistant", {"type": "tool_use", "id": tool_id, "name": "Agent",
+                              "input": {"description": desc, "run_in_background": True}}),
+            row("user", {"type": "tool_result", "tool_use_id": tool_id, "content": "launched"},
+                {"isAsync": True, "status": "async_launched", "agentId": "agent-" + tool_id})]
+def stop(tool_id, task_id, block, result):
+    return [row("assistant", {"type": "tool_use", "id": tool_id, "name": "TaskStop", "input": {"task_id": task_id}}),
+            row("user", dict({"type": "tool_result", "tool_use_id": tool_id}, **block), result)]
+rows = launch("t1", "Stopped by id") + launch("t2", "Stopped by name") + launch("t3", "Stop failed")
+rows += stop("s1", "agent-t1", {"content": "stopped"}, None)
+rows += stop("s2", "code-review", {"content": "stopped"}, {"message": "stopped", "task_id": "agent-t2"})
+rows += stop("s3", "agent-t3", {"content": "cannot stop it", "is_error": True}, "Error: cannot stop it")
+with open(sys.argv[1], "w") as f:
+    for item in rows:
+        f.write(json.dumps(item) + "\n")
+PY
+}
+
+@test "a stopped background agent leaves the agents line, a failed stop keeps it" {
+    transcript="$BATS_TEST_TMPDIR/stopped.jsonl"
+    write_stop_transcript "$transcript"
+    write_config '{"display":{"agents":true}}'
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"b2\",\"transcript_path\":\"$transcript\",\"workspace\":{\"project_dir\":\"/a/b\"}}"
+    [ "$status" -eq 0 ]
+    plain=$(strip_ansi "$output")
+    [[ "$plain" == *"Stop failed"* ]] || false
+    [[ "$plain" != *"Stopped by id"* ]] || false
+    [[ "$plain" != *"Stopped by name"* ]] || false
+}
+
+@test "an agent open for over 12 hours is hidden, even from an already cached transcript" {
+    transcript="$BATS_TEST_TMPDIR/stale.jsonl"
+    python3 - "$transcript" <<'PY'
+import json, sys, time
+with open(sys.argv[1], "w") as f:
+    for tool_id, desc, hours in (("t1", "Crashed agent", 13), ("t2", "Long agent", 11)):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+        f.write(json.dumps({"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": tool_id, "name": "Agent", "input": {"description": desc}}]}}) + "\n")
+PY
+    write_config '{"display":{"agents":true}}'
+    payload="{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"b3\",\"transcript_path\":\"$transcript\",\"workspace\":{\"project_dir\":\"/a/b\"}}"
+    run_statusline "$payload"
+    plain=$(strip_ansi "$output")
+    [[ "$plain" == *"Long agent"* ]] || false
+    [[ "$plain" != *"Crashed agent"* ]] || false
+    cache="$XDG_CACHE_HOME/super-status/transcript-cache/b3.txt"
+    sed "s/^AGENT\(.\)[0-9]*\(.*Long agent\)/AGENT\1$(( $(date +%s) - 46800 ))\2/" "$cache" > "$cache.tmp" && mv "$cache.tmp" "$cache"
+    run_statusline "$payload"
+    [[ "$(strip_ansi "$output")" != *"Agents:"* ]] || false
+}
+
+# --- caution threshold --------------------------------------------------------
+
+@test "usage_color turns yellow at the caution step only when one is set" {
+    [ "$(usage_color 60 70 90)" = "$GREEN" ]
+    [ "$(usage_color 60 70 90 "")" = "$GREEN" ]
+    [ "$(usage_color 60 70 90 0)" = "$GREEN" ]
+    [ "$(usage_color 49 70 90 50)" = "$GREEN" ]
+    [ "$(usage_color 50 70 90 50)" = "$YELLOW" ]
+    [ "$(usage_color 70 70 90 50)" = "$ORANGE" ]
+    [ "$(usage_color 90 70 90 50)" = "$RED" ]
+}
+
+@test "the caution thresholds color the 5h and weekly bars" {
+    reset=$(( $(date +%s) + 7200 ))
+    payload="{\"model\":{\"display_name\":\"Opus\"},\"rate_limits\":{\"five_hour\":{\"used_percentage\":55,\"resets_at\":$reset},\"seven_day\":{\"used_percentage\":35,\"resets_at\":$reset}}}"
+    run_statusline "$payload"
+    [[ "$output" == *"${GREEN}55%"* ]] || false
+    [[ "$output" == *"${GREEN}35%"* ]] || false
+    write_config '{"thresholds":{"five_hour_caution":50,"seven_day_caution":30}}'
+    run_statusline "$payload"
+    [[ "$output" == *"${YELLOW}55%"* ]] || false
+    [[ "$output" == *"${YELLOW}35%"* ]] || false
+    [[ "$output" != *"CONFIG VALUE IGNORED"* ]] || false
 }
 
 # --- concurrent day ledger ------------------------------------------------------

@@ -156,7 +156,7 @@ Ctx ▮▮▮▮▪▪▪▪▪▪ 42% 84k/200k | Cost $3.42 | Tok 152.3k/45.2k
 LOC ~14.2k | Session 1h30m | Thinking 1m38s | Eff A(100) | Calls 12 (Bash 3, Read 2, Code 4, Skill 1, MCP 2)
 ```
 
-**Colors carry meaning, not decoration:** green = healthy / well within limits (the same accent family as the model name), orange = approaching a threshold, red = at/near the limit, and muted gray = purely informational (version, cache %, token counts, the whole diagnostics line). Warning colors are never used on non-actionable fields. Every bar (`Sub`, `5h`, `Nd`, `Ctx`, `Bal`) is colored to match its own usage percentage; the thresholds are configurable (see **Configuration**).
+**Colors carry meaning, not decoration:** green = healthy / well within limits (the same accent family as the model name), orange = approaching a threshold (with an optional earlier yellow step), red = at/near the limit, and muted gray = purely informational (version, cache %, token counts, the whole diagnostics line). Warning colors are never used on non-actionable fields. Every bar (`Sub`, `5h`, `Nd`, `Ctx`, `Bal`) is colored to match its own usage percentage; the thresholds are configurable (see **Configuration**).
 
 **Reset strings:** each reset is a relative countdown followed by an absolute "when" marker in parentheses, so a glance shows both how long and when. The marker is a clock time `(HH:MM)` when the reset lands on today's date (`Reset 2h30m (16:30)`), and a date `(dd/MM)` when it lands on a later day (`Reset 3d14h10m (21/07)`). Every reset — `Sub`, `5h`, and the weekly window — carries one.
 
@@ -237,8 +237,8 @@ With the plugin installed, `/super-status:configure` walks through the common to
   },
   "thresholds": {
     "context_warning": 70, "context_critical": 90,
-    "five_hour_warning": 70, "five_hour_critical": 90,
-    "seven_day_warning": 50, "seven_day_critical": 75
+    "five_hour_caution": null, "five_hour_warning": 70, "five_hour_critical": 90,
+    "seven_day_caution": null, "seven_day_warning": 50, "seven_day_critical": 75
   }
 }
 ```
@@ -284,7 +284,7 @@ With the plugin installed, `/super-status:configure` walks through the common to
 | `git.timeout_seconds` | Seconds any single `git` (or `jj`) call may take before it is abandoned (1–60, default `3`). A statusline re-runs every couple of seconds, so a git call blocked on a stalled network mount does not just delay one render — it queues stuck processes behind every following one. A timed-out call degrades to the same "no repository here" the script already handles. Requires `timeout` (Linux) or `gtimeout` (`brew install coreutils`); with neither present git runs unbounded, exactly as before |
 | `jj.enabled` | `true` opts into [Jujutsu](https://github.com/jj-vcs/jj). One version control system per repository, never both: jj takes over only when this flag is set **and** a real `.jj` control directory exists at or above the working directory, so a stray `.jj` inside an ordinary git repository cannot cost that repository its branch name. Shows the bookmark (or the short change id), a `*` dirty marker, and a red `⚠` for an unresolved conflict. Every jj call uses `--ignore-working-copy`, so the statusline never snapshots — it is strictly read-only |
 | `colors.*` | Per-element color overrides: named ANSI (`red`, `cyan`, `grey`, `bright-blue`, `orange`, ...), 256-color numbers (`"208"`), or hex (`"#ff8800"`). Empty = built-in default |
-| `thresholds.*` | Percentages at which the context / 5-hour / weekly bars turn orange (warning) and red (critical) |
+| `thresholds.*` | Percentages at which the context / 5-hour / weekly bars turn orange (warning) and red (critical). `five_hour_caution` / `seven_day_caution` add an earlier yellow step, e.g. `"five_hour_caution": 50`; `null` (the default) or `0` = no yellow step. Bars that borrow a window's thresholds (`Spend`, `Bal`, per-model weekly) follow its caution step too |
 
 ### Compact layout
 
@@ -428,7 +428,7 @@ The `Calls` clause is hidden entirely if no transcript is available yet, or befo
 |---|---|---|
 | `Added dirs:` | `Added dirs: shared-lib, other-thing` | Extra working directories added with `/add-dir`, which Claude Code already hands the script on stdin. Without it, `/add-dir ../shared-lib` leaves line 1 reading exactly as before — nothing signals that the session can now edit a second project. At most `added_dirs_max` render, the rest collapse to `+N more`, and each name is cut to `added_dirs_name_width`. The default `inline` layout puts them on the identity line (`super-status:main +shared-lib`) instead of their own row. Off by default (`display.added_dirs`) |
 | `Activity:` | `◐ Edit: auth.ts \| ✓ Read ×3 \| ✓ Grep ×2` | Live tool activity, newest first: `◐` marks a tool call still in flight (its result hasn't landed in the transcript yet), `✓` marks completed calls — consecutive calls of the same tool collapse into one `×N` group, single calls show their target (file basename, command name, or search pattern). Hidden before the first tool call |
-| `Agents:` | `◐ Explore [haiku]: Finding auth code (2m15s)` | Every subagent currently in flight (a `Task`/`Agent` tool call with no result yet): its type, model (when specified), task description, and elapsed time since launch. One segment per agent; the whole line hides when no agent is running |
+| `Agents:` | `◐ Explore [haiku]: Finding auth code (2m15s)` | Every subagent currently in flight (a `Task`/`Agent` tool call with no result yet): its type, model (when specified), task description, and elapsed time since launch. An agent also leaves the line when Claude stops it, or 12 hours after launch if its finish was never recorded (e.g. after a crash). One segment per agent; the whole line hides when no agent is running |
 | `Todo:` | `▸ Fixing authentication bug (2/5)` | The current in-progress item from the session's latest todo list, plus completed/total counts. Built from `TodoWrite` and from the newer `TaskCreate` / `TaskUpdate` tools; deleted tasks drop out. Falls back to the next pending item when nothing is in progress; hides when no todos exist |
 | `Orca:` / `Master:` | `Orca: 3/6 merged \| 2 in progress \| 1 conflict ⚠` or `Master: Stage 2/5 IN PROGRESS — Core calculation engine (8m12s) \| 1 committed` | Live run state for the [`/orca` or `/master` workflow](https://github.com/orassayag/agentic-sdlc-factory), read directly from `.claude/status.md` / `docs/status/stage-plan.md` at the git root — not the transcript, so it updates even while this session is idle waiting on the wave (see **Live updates** below). `Orca:` buckets every task row by status (only non-zero buckets shown: merged, in progress, done, conflict, blocked) and hides once every row is `REBASED & MERGED`. `Master:` shows the lowest-numbered open stage, its status, and elapsed time since it was spawned, plus a running committed count; hides once every stage is `COMMITTED`. If both files are present (a stale leftover from a previous run of the other kind), `Orca:` wins |
 
