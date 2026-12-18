@@ -4,5 +4,5 @@
   "contract": "generic",
   "boilerplateAudit": false,
   "relevance": "statusline rendering features, config surface, platform support, install/onboarding UX, and the scripts/plugins that make the statusline work; ignore app-domain code unrelated to the statusline product.",
-  "whenImplementing": "Update both places: this repo, and the global install at ~/.claude/super-status (or $CLAUDE_CONFIG_DIR/super-status). Committing syncs statusline.sh and doctor.sh there; apply any other installed effect by hand (settings.json, config.json, new installed files). The work is not done until `cmp` shows statusline.sh and doctor.sh are identical in both places."
+  "whenImplementing": "Update both places: this repo, and the global install at ~/.claude/super-status (or $CLAUDE_CONFIG_DIR/super-status). Committing syncs statusline.sh and doctor.sh there, and commands/*.md to ~/.claude/commands/super-status; apply any other installed effect by hand (settings.json, config.json, new installed files). The work is not done until `cmp` shows statusline.sh and doctor.sh are identical in both places and `diff -r commands ~/.claude/commands/super-status` prints nothing."
 }
