@@ -44,7 +44,7 @@ cd super-status
 bash install.sh
 ```
 
-`install.sh` does the same copy + chmod + settings patch, resolving your home directory itself — no placeholder paths to edit. It preserves an existing `refreshInterval` and defaults it to `2` otherwise.
+`install.sh` does the same copy + chmod + settings patch, resolving your home directory itself — no placeholder paths to edit. It preserves an existing `refreshInterval` and defaults it to `30` otherwise.
 
 `config.json` may be a symlink (e.g. into a dotfiles repo); it is followed as long as it resolves to a regular file under 256 KB.
 
@@ -65,7 +65,7 @@ Then add this to `~/.claude/settings.json` (create the file if it doesn't exist)
   "statusLine": {
     "type": "command",
     "command": "/bin/bash /home/YOUR_USER/.claude/super-status/statusline.sh",
-    "refreshInterval": 2
+    "refreshInterval": 30
   }
 }
 ```
@@ -349,11 +349,11 @@ super-status is a stateless script — it only knows what Claude Code hands it o
 - **The permission-mode indicator (`⏵⏵ auto mode on ...`) disappears while Claude is thinking.** That line is Claude Code's own footer, not part of super-status — Claude Code temporarily replaces it with the thinking spinner (`✻ ... esc to interrupt`) while a response is being generated, and it comes back when the turn ends. Normal, and nothing a statusline script can influence.
 - **A `5h` percentage above 100% (e.g. `108%`) is expected, not a bug.** Anthropic's own usage accounting can briefly overshoot the limit before Claude Code cuts a session off (e.g. a burst of concurrent or cached requests landing faster than the limit check). super-status prints the percentage exactly as reported rather than silently clamping it to 100 — only the bar's fill width is clamped, so the bar still reads as "full."
 - **The `Activity:` and `Agents:` lines update when the transcript does.** In-flight markers (`◐`) appear as soon as Claude Code records the tool call and clear when its result lands; elapsed times on agents tick with each re-render, so `refreshInterval` makes them feel live.
-- **The `Orca:`/`Master:` line is different — it's read straight off disk, not the transcript, so it stays live even while this session is idle.** `/orca` and `/master` (a [personal workflow](https://github.com/orassayag/agentic-sdlc-factory)) spawn wave agents as separate cmux-worktree processes with their own transcript, so nothing about them ever appears in *this* session's stdin JSON — the orchestrator session can be sitting there blocked on a tool call with no way to know a wave finished. `.claude/status.md` and `docs/status/stage-plan.md` are the on-disk files those tools already treat as their own source of run state, updated as the wave progresses rather than only once it's done — so with `refreshInterval` set, this line ticks in near-real-time independent of whether the orchestrator's own turn has ended.
+- **The `Orca:`/`Master:` line is different — it's read straight off disk, not the transcript, so it stays live even while this session is idle.** `/orca` and `/master` (a [personal workflow](https://github.com/orassayag/agentic-sdlc-factory)) spawn wave agents as separate cmux-worktree processes with their own transcript, so nothing about them ever appears in *this* session's stdin JSON — the orchestrator session can be sitting there blocked on a tool call with no way to know a wave finished. `.claude/status.md` and `docs/status/stage-plan.md` are the on-disk files those tools already treat as their own source of run state, updated as the wave progresses rather than only once it's done — so with `refreshInterval` set, this line updates on that timer independent of whether the orchestrator's own turn has ended.
 
-To make the time fields update continuously instead of only on those events, add `"refreshInterval": 2` (or any value in seconds, minimum `1`) to the `statusLine` block in `~/.claude/settings.json` (the installers do this for you). This re-runs the script on a fixed timer in addition to the normal event triggers, so the clock keeps ticking even while Claude is idle or thinking. The script's warm-path render is a single `jq` pass over stdin plus cached transcript/git reads, so even `"refreshInterval": 1` is comfortable.
+To make the time fields update continuously instead of only on those events, add `"refreshInterval": 30` (or any value in seconds, minimum `1`) to the `statusLine` block in `~/.claude/settings.json` (the installers do this for you). This re-runs the script on a fixed timer in addition to the normal event triggers, so the clock keeps ticking even while Claude is idle or thinking. Every open session runs its own timer, and each render launches many short-lived processes, so the cost multiplies: at `2`, 15 open sessions launched about 1,900 processes per second and visibly drained a laptop battery. Go lower only if you keep few sessions open; the trade-off at `30` is that idle clocks and the `Orca:`/`Master:` line can lag by up to 30 seconds.
 
-> **Windows (Git Bash / MSYS2):** short `refreshInterval` values — worse with several sessions open — can leave Git Bash failing with `add_item ... failed, errno 1`. Leave `refreshInterval` unset or use `30` or more there. The installer and `doctor.sh` default to `30` on Git Bash, and never change a value you already set.
+> **Windows (Git Bash / MSYS2):** short `refreshInterval` values — worse with several sessions open — can leave Git Bash failing with `add_item ... failed, errno 1`. Leave `refreshInterval` unset or use `30` or more there. The installer and `doctor.sh` default to `30`, and never change a value you already set.
 
 ## What each field means
 

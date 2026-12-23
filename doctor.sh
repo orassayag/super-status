@@ -166,11 +166,11 @@ echo "Backed up existing settings.json before patching."
 
 # Written back with `cat >` rather than `mv`: a settings.json that is a symlink
 # (a dotfiles repo) stays a link, and the file keeps its own permissions.
-# An existing refreshInterval is preserved; 2s is the recommended default.
-# Git Bash gets 30s: short intervals, worse with several sessions, can leave
-# it failing with "add_item ... failed, errno 1".
-default_interval=2
-case "${OSTYPE:-}" in msys*|cygwin*) default_interval=30 ;; esac
+# An existing refreshInterval is preserved. The default is 30s because every
+# open session re-runs the script on this timer: at 2s, 15 sessions launched
+# ~1,900 processes per second and drained a laptop battery. On Git Bash, short
+# intervals can also fail with "add_item ... failed, errno 1".
+default_interval=30
 # MSYS2_ARG_CONV_EXCL stops Git Bash on Windows rewriting the POSIX paths in
 # $cmd into C:/... form for a native jq.exe. It disables conversion for every
 # argument, so the file goes in on stdin rather than as a path jq.exe can't open.
