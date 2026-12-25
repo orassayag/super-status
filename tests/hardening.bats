@@ -67,6 +67,27 @@ PY
     [ "$(sanitize_text $'gpj.\xe2\x80\xaeexe.txt')" = "gpj.exe.txt" ]
 }
 
+@test "sanitize_text strips 8-bit controls and the Arabic letter mark" {
+    [ "$(sanitize_text $'a\xc2\x9bb\xc2\x9dc\xc2\x80d\xc2\x9fe')" = "a b c d e" ]
+    [ "$(sanitize_text $'a\xd8\x9cb')" = "ab" ]
+    # Removing the mark must not join the bytes around it into a control.
+    [ "$(sanitize_text $'a\xc2\xe2\x80\x8e\x9bb')" = "a b" ]
+    [ "$(sanitize_text $'\xc2\xa9 \xc3\x9b \xd8\xb9')" = $'\xc2\xa9 \xc3\x9b \xd8\xb9' ]
+}
+
+@test "a branch name is cleaned for display but still matched raw as protected" {
+    repo="$BATS_TEST_TMPDIR/hostile-branch"
+    branch=$'ev\xc2\x9b31m\xe2\x80\xaeil'
+    git init -q "$repo"
+    git -C "$repo" symbolic-ref HEAD "refs/heads/$branch"
+    git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+    write_config "{\"git\":{\"protected_branches\":[\"$branch\"]}}"
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"hb\",\"cwd\":\"$repo\",\"workspace\":{\"project_dir\":\"$repo\"}}"
+    [[ "$(strip_ansi "$output")" == *":🚨ev 31mil🚨"* ]] || false
+    [[ "$output" != *$'\xc2\x9b'* ]] || false
+    [[ "$output" != *$'\xe2\x80\xae'* ]] || false
+}
+
 @test "sanitize_text turns remaining control characters into spaces" {
     [ "$(sanitize_text $'a\tb\nc')" = "a b c" ]
     [ "$(sanitize_text $'a\001b')" = "a b" ]
@@ -281,6 +302,26 @@ PY
     run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"sp\",\"transcript_path\":\"$transcript\",\"workspace\":{\"project_dir\":\"/a/b\"}}"
     # 1000 output tokens over the 10s between the user row and the response.
     [[ "$(strip_ansi "$output")" == *"out: 100.0 tok/s"* ]]
+}
+
+@test "output speed times a response from before its first row, not its previous row" {
+    transcript="$BATS_TEST_TMPDIR/blocks.jsonl"
+    python3 - "$transcript" <<'PY'
+import json, sys
+def assistant(second):
+    return {"type": "assistant", "timestamp": "2026-09-20T11:00:%02dZ" % second,
+            "message": {"id": "msg_1", "role": "assistant", "model": "claude-opus-5",
+                        "usage": {"input_tokens": 5, "output_tokens": 6000}, "content": []}}
+def user(second):
+    return {"type": "user", "timestamp": "2026-09-20T11:00:%02dZ" % second,
+            "message": {"role": "user", "content": "go"}}
+with open(sys.argv[1], "w") as fh:
+    for row in (user(0), assistant(18), assistant(19), user(19), assistant(20)):
+        fh.write(json.dumps(row) + "\n")
+PY
+    write_config '{"display":{"speed":true}}'
+    run_statusline "{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"blocks\",\"transcript_path\":\"$transcript\",\"workspace\":{\"project_dir\":\"/a/b\"}}"
+    [[ "$(strip_ansi "$output")" == *"out: 300.0 tok/s"* ]]
 }
 
 @test "output speed is omitted when the interval is not trustworthy" {
@@ -1032,4 +1073,32 @@ PY
     run_statusline '{"model":{"display_name":"Opus"},"workspace":{"project_dir":"/a/parent/child"},"context_window":{"used_percentage":25}}'
     plain=$(strip_ansi "$output")
     [[ "$plain" == *"CONFIG IS INVALID JSON"* ]]
+}
+
+# --- API keys stay off curl's command line ----------------------------------
+
+@test "API keys reach curl through stdin, never through its arguments" {
+    mkdir -p "$BATS_TEST_TMPDIR/bin"
+    cat > "$BATS_TEST_TMPDIR/bin/curl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >> "$CURL_LOG.args"
+case "$*" in *"--config -"*) cat >> "$CURL_LOG.stdin" ;; esac
+case "$*" in
+    *openrouter*) echo '{"data":{"total_credits":10,"total_usage":4}}' ;;
+    *) echo '{"data":[],"has_more":false}' ;;
+esac
+SH
+    chmod +x "$BATS_TEST_TMPDIR/bin/curl"
+    export CURL_LOG="$BATS_TEST_TMPDIR/curl" PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+    [ "$(anthropic_spend_usd "2026-09-01T00:00:00Z" "admin-FAKE")" = "0.0000" ]
+    ANTHROPIC_BASE_URL=https://openrouter.ai/api OPENROUTER_API_KEY=router-FAKE \
+        run_statusline '{"model":{"display_name":"Opus"},"session_id":"k","workspace":{"project_dir":"/a/b"}}'
+    [[ "$(strip_ansi "$output")" == *'$6.00/$10.00'* ]] || false
+    ! grep -q FAKE "$CURL_LOG.args" || false
+    grep -qxF 'header = "x-api-key: admin-FAKE"' "$CURL_LOG.stdin"
+    grep -qxF 'header = "Authorization: Bearer router-FAKE"' "$CURL_LOG.stdin"
+}
+
+@test "curl_header_config quotes the header and cannot be made to add options" {
+    [ "$(curl_header_config $'k: a"b\\c\r\nurl = evil')" = 'header = "k: a\"b\\curl = evil"' ]
 }

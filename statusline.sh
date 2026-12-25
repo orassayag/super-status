@@ -706,10 +706,11 @@ trim_ws() {
 # Bidi overrides and the invisible direction marks, written as literal UTF-8
 # byte sequences rather than \u escapes: macOS ships bash 3.2, which has no \u.
 SANITIZE_BIDI=(
-    $'\xe2\x80\x8e' $'\xe2\x80\x8f'
+    $'\xd8\x9c' $'\xe2\x80\x8e' $'\xe2\x80\x8f'
     $'\xe2\x80\xaa' $'\xe2\x80\xab' $'\xe2\x80\xac' $'\xe2\x80\xad' $'\xe2\x80\xae'
     $'\xe2\x81\xa6' $'\xe2\x81\xa7' $'\xe2\x81\xa8' $'\xe2\x81\xa9'
 )
+SANITIZE_C1=$'\xc2[\x80-\x9f]'
 # CSI ("ESC [ ... final"), OSC ("ESC ] ... BEL/ST"), then any other
 # ESC-introduced two-character sequence. No branch can match the empty string,
 # so the removal loop in sanitize_text always terminates.
@@ -734,6 +735,11 @@ sanitize_text() {
     for _m in "${SANITIZE_BIDI[@]}"; do
         _s="${_s//"$_m"/}"
     done
+    # The 8-bit controls (U+0080-U+009F, which include one-character forms of
+    # ESC [ and ESC ]) are two bytes each, so [:cntrl:] misses them. This runs
+    # after the bidi pass, whose removals could otherwise join the two bytes.
+    # shellcheck disable=SC2295  # the unquoted expansion is meant as a pattern
+    _s="${_s//$SANITIZE_C1/ }"
     trim_ws "${_s//[[:cntrl:]]/ }"
 }
 
@@ -822,6 +828,16 @@ parse_iso_epoch() {
     date -d "$_t" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$_t" +%s 2>/dev/null
 }
 
+# A curl config line carrying one request header, for `curl --config -`. Secrets
+# go through stdin because command-line arguments show up in process listings.
+# Line breaks are dropped so a malformed key cannot add curl options.
+curl_header_config() {
+    local _h="${1//[$'\r\n']/}"
+    _h="${_h//\\/\\\\}"
+    _h="${_h//\"/\\\"}"
+    printf 'header = "%s"\n' "$_h"
+}
+
 # Total USD spent since $1 (an RFC 3339 day boundary), from the Admin API cost
 # report, printed to stdout; non-zero exit means "no trustworthy figure", which
 # callers must not read as zero spend. $2 is an Admin API key (sk-ant-admin...),
@@ -835,9 +851,8 @@ anthropic_spend_usd() {
     while [ "$_pages" -lt 12 ]; do
         _url="https://api.anthropic.com/v1/organizations/cost_report?starting_at=${_start_iso}&bucket_width=1d&limit=31"
         [ -n "$_page" ] && _url="${_url}&page=${_page}"
-        _resp=$(curl -s --max-time 10 "$_url" \
+        _resp=$(curl_header_config "x-api-key: ${_key}" | curl -s --config - --max-time 10 "$_url" \
             -H "anthropic-version: 2023-06-01" \
-            -H "x-api-key: ${_key}" \
             -H "User-Agent: super-status (https://github.com/orassayag/super-status)" 2>/dev/null)
         [ -n "$_resp" ] || return 1
         # An error body (rejected key, individual account with no org) carries no
@@ -2224,6 +2239,8 @@ compactions = 0
 cache_write_epoch = None
 cache_write_ttl = 0
 last_main_assistant_epoch = None
+# Message id -> epoch of the row before that response's first row.
+response_start = {}
 speed_tokens = 0
 speed_seconds = None
 previous_epoch = None
@@ -2236,7 +2253,7 @@ previous_epoch = None
 # left of the control characters (and the bidi overrides, which disguise what a
 # line really says) becomes a space, preserving the old tab/newline behaviour.
 _ESC_RE = re.compile(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]?')
-_CTRL_RE = re.compile('[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]')
+_CTRL_RE = re.compile('[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 
 
 # Marks that attach to the character before them: accents, emoji variation
@@ -2547,14 +2564,15 @@ try:
                     if ttl:
                         cache_write_epoch = row_epoch
                         cache_write_ttl = ttl
-                    # The interval is measured to the row that triggered this
-                    # response (a user message or a tool result), which is the
-                    # only timing the transcript records. It is meaningless
+                    # The interval runs from the row that triggered this response
+                    # (a user message or a tool result) to its newest row, which is
+                    # the only timing the transcript records. It is meaningless
                     # across a resume or a long idle gap, so the render side
                     # drops any figure outside a plausible band.
-                    if isinstance(out, (int, float)) and previous_epoch is not None:
+                    started = response_start.setdefault(message_id, previous_epoch) if message_id else previous_epoch
+                    if isinstance(out, (int, float)) and started is not None:
                         speed_tokens = out
-                        speed_seconds = row_epoch - previous_epoch
+                        speed_seconds = row_epoch - started
             if row_epoch is not None:
                 previous_epoch = row_epoch
             elif obj.get('type') == 'PLANNER_RESPONSE':
@@ -2954,7 +2972,7 @@ fi
 # they attach to the branch wherever it ends up rendering (combined or alone).
 _branch_part=""
 if [ "$cfg_show_branch" = "1" ] && [ -n "$git_branch" ]; then
-    _branch_display="$git_branch"
+    _branch_display=$(sanitize_text "$git_branch")
     _branch_color="$C_BRANCH"
     if [[ "$cfg_protected_branches" == *" ${git_branch} "* ]]; then
         _branch_display="🚨${_branch_display}🚨"
@@ -3182,8 +3200,8 @@ if [ "$IS_OPENROUTER" -eq 1 ] && [ "$cfg_show_balance" = "1" ] && [ -n "$OPENROU
         [ "$_or_age" -lt 60 ] && _or_do_fetch=0
     fi
     if [ "$_or_do_fetch" -eq 1 ]; then
-        _or_resp=$(curl -s --max-time 3 "https://openrouter.ai/api/v1/credits" \
-            -H "Authorization: Bearer ${OPENROUTER_API_KEY}" 2>/dev/null)
+        _or_resp=$(curl_header_config "Authorization: Bearer ${OPENROUTER_API_KEY}" \
+            | curl -s --config - --max-time 3 "https://openrouter.ai/api/v1/credits" 2>/dev/null)
         if [ -n "$_or_resp" ]; then
             echo "$_or_resp" > "$_or_file"
             touch "$_or_stamp"
