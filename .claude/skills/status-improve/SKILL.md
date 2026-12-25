@@ -215,6 +215,14 @@ Write the report, then print the same table and the Startup context section in t
 
 Commit audited: <short sha> · Scope: <paths or "whole repo"> · Previous report: <path or "none">
 
+**Progress:** 0 of <n> closed · **Left:** R1, R2, …
+
+> **Fixing a row?** As soon as it is fixed and checked, and before starting the next one, set its
+> Status here to `✅ Done (<short sha or "uncommitted">)` or `⏭️ Won't fix — <reason>`, and update the
+> Progress line. Stopped midway: `⬜ Open — partly done: <what landed>. Still to do: <what remains>`.
+> Fill in the sha after committing. Never commit this file. Full steps: "Fixing rows in a later
+> session" in `.claude/skills/status-improve/SKILL.md`.
+
 | # | Issue | Evidence | Priority | Risk | Effort | Risk of fixing | Status |
 |---|---|---|---|---|---|---|---|
 | R1 | … | `statusline.sh:42` — probe `branch-osc.json` printed a raw ESC | High | Low | S — … | … | ⬜ Open |
@@ -238,8 +246,10 @@ Total: <n>k tokens (previous report: <n>k) · measured with `claude -p "/context
 ```
 
 Ids are `R1…Rn`, stable for the life of the report — never renumber. Sorted High → Low, then by
-effort ascending. Every row starts `⬜ Open`. Write the Issue and Evidence cells so a session
-with no memory of this run can act on a row from the report alone.
+effort ascending. Every row starts `⬜ Open`. The Progress line counts `✅ Done` and `⏭️ Won't fix`
+rows as closed and lists every `⬜ Open` id. Copy the "Fixing a row?" note word for word: a fix
+session reads the report, not this skill. Write the Issue and Evidence cells so a session with no
+memory of this run can act on a row from the report alone.
 
 Footer, in at most three lines:
 
@@ -254,6 +264,7 @@ End the chat output with the prompt to paste into a fresh session, in its own co
 
 ```
 Fix R1, R2 from docs/self-improve/self-improve-report-<dd-mm-yyyy>.md
+Mark each row done in that file before starting the next one.
 ```
 
 ## Fixing rows in a later session
@@ -271,10 +282,12 @@ That session is ordinary work, not this skill, but the report sets its contract:
 3. **Before starting the next row**, write that row's Status cell to the report:
    `✅ Done (<short sha or "uncommitted">)`, `⏭️ Won't fix — <reason>`, or, for a row stopped
    midway, `⬜ Open — partly done: <what landed>. Still to do: <what remains>`. The session can
-   end at any point; whatever the report says is what the next session starts from. Change only
-   the Status cell — the report is the record of what the audit found.
+   end at any point; whatever the report says is what the next session starts from. In the
+   same edit, update the Progress line's count and Left list. Leave every other cell alone — the
+   report is the record of what the audit found.
 4. Once the session's rows are done, rewrite the footer's **Start with** line to name the next
-   1–3 open rows, so a cold session knows where to resume.
+   1–3 open rows, so a cold session knows where to resume. Check that the Progress line matches the
+   Status column, and end the chat reply with the rows closed this session and the rows left.
 5. Write `.git/version-note.md` before committing the fix, and keep unfixed security findings out
    of it and out of the commit message: both are public. The report stays uncommitted. A row marked
    `uncommitted` gets its sha filled in after the commit.
