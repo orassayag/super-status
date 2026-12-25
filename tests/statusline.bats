@@ -355,6 +355,20 @@ transcript_payload() {
     [[ "$plain" == *"Tok 3.5k/1.2k"* ]]
 }
 
+@test "Tok counts a response once however many rows it spans" {
+    usage='"usage":{"input_tokens":1000,"output_tokens":6000}'
+    {
+        for block in 1 2 3 4; do
+            printf '{"type":"assistant","message":{"id":"msg_1","role":"assistant",%s,"content":[{"type":"text","text":"%s"}]}}\n' "$usage" "$block"
+        done
+        printf '{"type":"user","message":{"role":"user","content":"next"}}\n'
+        printf '{"type":"assistant","message":{"id":"msg_1","role":"assistant",%s,"content":[]}}\n' "$usage"
+        printf '{"type":"assistant","message":{"id":"msg_2","role":"assistant",%s,"content":[]}}\n' "$usage"
+    } > "$BATS_TEST_TMPDIR/transcript.jsonl"
+    run_statusline "$(transcript_payload)"
+    [[ "$(strip_ansi "$output")" == *"Tok 2.0k/12.0k"* ]]
+}
+
 @test "activity, agents, and todo lines are off by default" {
     write_transcript
     run_statusline "$(transcript_payload)"
@@ -612,6 +626,16 @@ EOF
     run bash -c "printf '%s' \"\$1\" | ANTHROPIC_BASE_URL=https://proxy.internal:8080/v1 bash \"\$2\"" _ "$MINIMAL_PAYLOAD" "$SCRIPT"
     plain=$(strip_ansi "$output")
     [[ "$plain" == *"◆ Opus [proxy.internal:8080]"* ]]
+}
+
+@test "a login inside the base URL never reaches the badge" {
+    for url in 'https://user:s3cret@proxy.corp/v1' 'https://user:s3/cret@proxy.corp/v1' \
+               'user:s3cret@proxy.corp?key=s3cret' $'https://user:s3cret@proxy\033[31m.corp/v1'; do
+        ANTHROPIC_BASE_URL="$url" run_statusline "$MINIMAL_PAYLOAD"
+        [[ "$output" != *"cret"* ]] || false
+        [[ "$output" != *$'proxy\033'* ]] || false
+        [[ "$(strip_ansi "$output")" == *"◆ Opus [proxy.corp]"* ]] || false
+    done
 }
 
 @test "provider display toggle off hides the badge" {

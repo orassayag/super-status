@@ -699,6 +699,48 @@ PY
     [ ! -e "$marker" ]
 }
 
+@test "a repository's own git hooks never run" {
+    repo="$BATS_TEST_TMPDIR/hooked-repo"
+    marker="$BATS_TEST_TMPDIR/pwned-hook"
+    mkdir -p "$repo/planted"
+    git -C "$repo" init -q -b main
+    git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+    printf '#!/bin/sh\ntouch "%s"\n' "$marker" > "$repo/planted/post-index-change"
+    chmod +x "$repo/planted/post-index-change"
+    mkdir -p "$repo/.git/hooks"
+    cp "$repo/planted/post-index-change" "$repo/.git/hooks/"
+    write_config '{"preset":"full","display":{"lines_changed":true}}'
+    for source in folder path config; do
+        case "$source" in
+            path) git -C "$repo" config core.hooksPath "$repo/planted" ;;
+            config)
+                git -C "$repo" config hook.evil.command "$repo/planted/post-index-change"
+                git -C "$repo" config hook.evil.event post-index-change
+                ;;
+        esac
+        echo "$source" > "$repo/file.txt"
+        payload="{\"model\":{\"display_name\":\"Opus\"},\"session_id\":\"h-$source\",\"cwd\":\"$repo\",\"workspace\":{\"project_dir\":\"$repo\"}}"
+        run_statusline "$payload"
+        [ "$status" -eq 0 ]
+        [[ "$(strip_ansi "$output")" == *":main*"* ]] || false
+        [ ! -e "$marker" ]
+    done
+}
+
+@test "git_safe_init disables hooks defined in a repository's own config" {
+    repo="$BATS_TEST_TMPDIR/config-hooks"
+    mkdir -p "$repo"
+    git -C "$repo" init -q
+    git config --global hook.trusted.command "trusted-cmd"
+    git -C "$repo" config hook.evil.command "evil-cmd"
+    git -C "$repo" config hook.jobs 2
+    git_safe_init "$repo"
+    [ "${GIT_SAFE_ARGS[*]}" = "-c hook.evil.enabled=false" ]
+    git -C "$repo" config 'hook.a=b.command' "evil-cmd"
+    git_safe_init "$repo"
+    [ "$GIT_REPO_UNSAFE" = "1" ]
+}
+
 @test "git_safe_init blanks only drivers defined outside global and system config" {
     repo="$BATS_TEST_TMPDIR/filters"
     mkdir -p "$repo"

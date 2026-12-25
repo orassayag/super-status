@@ -1019,9 +1019,10 @@ fi
 # (none of these five commands touch the network, so nothing is lost);
 # GIT_OPTIONAL_LOCKS keeps a read-only call from taking the index lock.
 # A repository's own config can name programs git runs during status and add
-# (core.fsmonitor, filter drivers), so opening a hostile clone would run its
-# command on every render; fsmonitor is always off, and GIT_SAFE_ARGS carries
-# the per-repository filter overrides from git_safe_init.
+# (core.fsmonitor, hooks, filter drivers), so opening a hostile clone would run
+# its command on every render; fsmonitor and the hooks folder are always off,
+# and GIT_SAFE_ARGS carries the per-repository filter and config-defined hook
+# overrides from git_safe_init. core.hooksPath does not cover hook.<name>.command.
 # A partial clone fetches missing objects on its own through a transport the
 # repository's config can name, so lazy fetch and every transport are off too.
 # GIT_REPO_UNSAFE is set by git_safe_init for a repository whose drivers cannot
@@ -1033,38 +1034,44 @@ git_run() {
     # shellcheck disable=SC2086  # deliberate split: empty when no timeout exists
     GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=Never GIT_NO_LAZY_FETCH=1 \
         ${GIT_TIMEOUT_CMD:+$GIT_TIMEOUT_CMD "$cfg_git_timeout"} \
-        git -c core.fsmonitor=false -c protocol.allow=never \
+        git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never \
             ${GIT_SAFE_ARGS[@]+"${GIT_SAFE_ARGS[@]}"} "$@" 2>/dev/null
 }
 
-# Blanks every filter driver defined outside global/system config, so only
-# helpers the user installed themselves (git-lfs) still run. Needs git 2.26+
-# for --show-scope; on older git the listing fails and no override is added.
+# Blanks every filter driver and disables every config-defined hook set outside
+# global/system config, so only helpers the user installed themselves (git-lfs)
+# still run. Needs git 2.26+ for --show-scope; on older git the listing fails
+# and no override is added.
 # A name outside [A-Za-z0-9._-] (an "=" above all) cannot be written as a
 # `-c filter.<name>.clean=` override, so such a repository is marked unsafe.
 git_safe_init() { # $1 = git root
-    local _scope _entry _key _name _seen=$'\n' _unsafe=0
+    local _scope _entry _key _kind _name _seen=$'\n' _unsafe=0
     GIT_SAFE_ARGS=()
     GIT_REPO_UNSAFE=0
     while IFS= read -r -d '' _scope && IFS= read -r -d '' _entry; do
         case "$_scope" in global|system) continue ;; esac
         _key="${_entry%%$'\n'*}"
-        _name="${_key#filter.}"
+        case "$_key" in filter.*.*|hook.*.*) ;; *) continue ;; esac
+        _kind="${_key%%.*}"
+        _name="${_key#*.}"
         _name="${_name%.*}"
-        [ "$_name" = "$_key" ] && continue
         if [[ ! "$_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
             _unsafe=1
             continue
         fi
-        [[ "$_seen" == *$'\n'"$_name"$'\n'* ]] && continue
-        _seen+="$_name"$'\n'
+        [[ "$_seen" == *$'\n'"$_kind.$_name"$'\n'* ]] && continue
+        _seen+="$_kind.$_name"$'\n'
+        if [ "$_kind" = "hook" ]; then
+            GIT_SAFE_ARGS+=(-c "hook.${_name}.enabled=false")
+            continue
+        fi
         GIT_SAFE_ARGS+=(-c "filter.${_name}.clean=" -c "filter.${_name}.smudge=" \
                         -c "filter.${_name}.process=" -c "filter.${_name}.required=false")
-    done < <(git_run -C "$1" config --show-scope -z --get-regexp '^filter\.')
+    done < <(git_run -C "$1" config --show-scope -z --get-regexp '^(filter|hook)\.')
     if [ "$_unsafe" -eq 1 ]; then
         GIT_SAFE_ARGS=()
         GIT_REPO_UNSAFE=1
-        debug_log "git: repository filter name cannot be overridden; git segments off for $1"
+        debug_log "git: repository filter or hook name cannot be overridden; git segments off for $1"
     fi
 }
 
@@ -1843,8 +1850,11 @@ if [ "$cfg_show_provider" = "1" ]; then
             *api.anthropic.com*) ;;
             *z.ai*|*bigmodel*) provider_badge="z.ai" ;;
             *)
+                # Cut at the last "@" before the first "/": a password may hold
+                # an unescaped "/", and cutting there first would show part of it.
                 _pb="${ANTHROPIC_BASE_URL#*://}"
-                provider_badge="${_pb%%/*}"
+                _pb="${_pb##*@}"
+                provider_badge=$(sanitize_text "${_pb%%[/?#]*}")
                 ;;
         esac
     fi
@@ -2197,6 +2207,9 @@ task_index = {}
 next_task_id = 1
 task_statuses = {'pending', 'in_progress', 'completed'}
 latest_model = ''
+# Message id -> (input, output) tokens of each assistant response. Claude Code
+# writes one row per content block, each repeating the whole response's usage.
+response_usage = {}
 # Message id -> tokens of each assistant response since the last real prompt.
 turn_usage = {}
 # A mod such as effortless rewrites each request's effort as it is sent, so the
@@ -2512,18 +2525,13 @@ try:
                 if isinstance(model_name, str) and model_name and model_name != '<synthetic>':
                     latest_model = clean(model_name, 60)
                 usage = msg.get('usage') or {}
-                for key in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'):
-                    value = usage.get(key)
-                    if isinstance(value, (int, float)):
-                        total_in += value
+                row_in = sum(v for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
+                             for v in [usage.get(k)] if isinstance(v, (int, float)))
                 out = usage.get('output_tokens')
-                if isinstance(out, (int, float)):
-                    total_out += out
-                # Rows streamed from one response repeat its usage under the same id.
-                turn_key = msg.get('id') if isinstance(msg.get('id'), str) else len(turn_usage)
-                turn_usage[turn_key] = sum(v for k in ('input_tokens', 'cache_creation_input_tokens',
-                                                       'cache_read_input_tokens', 'output_tokens')
-                                           for v in [usage.get(k)] if isinstance(v, (int, float)))
+                row_out = out if isinstance(out, (int, float)) else 0
+                message_id = msg.get('id') if isinstance(msg.get('id'), str) else None
+                response_usage[message_id or len(response_usage)] = (row_in, row_out)
+                turn_usage[message_id or len(turn_usage)] = row_in + row_out
                 if not obj.get('isSidechain') and isinstance(obj.get('effort'), str) and obj.get('effort'):
                     latest_effort = clean(obj.get('effort'), 20)
                 if not obj.get('isSidechain') and row_epoch is not None:
@@ -2652,6 +2660,8 @@ try:
 except Exception:
     pass
 
+total_in += sum(tokens_in for tokens_in, _ in response_usage.values())
+total_out += sum(tokens_out for _, tokens_out in response_usage.values())
 print(f'TOKENS\x1f{int(total_in)}\x1f{int(total_out)}')
 if turn_usage:
     print(f'LASTTURN\x1f{int(sum(turn_usage.values()))}')
